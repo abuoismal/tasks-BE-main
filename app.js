@@ -5,14 +5,14 @@ const tasksRoute = require("./routes/admin")
 const authRoute = require("./routes/auth")
 const app = express()
 const bodyParser = require("body-parser")
-const DBConcction = require('./util/database').DBConcction
+const { connectDB, isDBConnected, dbState } = require('./util/database')
 const multer = require('multer')
 const path = require("path")
 const swaggerUi = require('swagger-ui-express');
 const swaggerJsDoc = require("swagger-jsdoc");
 const swaggerDocument = require('./swagger.json');
 require("dotenv").config();
-const port = process.env.PORT;
+const port = process.env.PORT || 3000;
 
 app.use(cors({
   origin: '*',
@@ -50,8 +50,30 @@ app.use(
 );
 app.use('/images', express.static(path.join(__dirname, 'images')));
 
-app.use('/tasks', tasksRoute)
-app.use('/auth', authRoute)
+// Liveness: the process is up. Always 200 while the server runs.
+app.get('/health', (req, res) => {
+  res.status(200).json({ status: 'ok', db: dbState() });
+});
+
+// Readiness: 200 only when MongoDB is connected, 503 otherwise.
+// Point the platform health check (e.g. Render) at this path.
+app.get('/health/ready', (req, res) => {
+  if (isDBConnected()) {
+    return res.status(200).json({ status: 'ready', db: dbState() });
+  }
+  return res.status(503).json({ status: 'not-ready', db: dbState() });
+});
+
+// Fail fast with a clear 503 instead of hanging when the DB is down.
+const requireDB = (req, res, next) => {
+  if (!isDBConnected()) {
+    return res.status(503).json({ message: 'Database unavailable' });
+  }
+  next();
+};
+
+app.use('/tasks', requireDB, tasksRoute)
+app.use('/auth', requireDB, authRoute)
 
 app.use((error, req, res, next) => {
   const status = error.statusCode || 500;
@@ -59,6 +81,9 @@ app.use((error, req, res, next) => {
   res.status(status).json({ message: message });
 });
 
-DBConcction(() => {
-  app.listen(port)
+// Listen immediately so /health responds even if MongoDB is unreachable;
+// connect in parallel with retries instead of blocking startup on the DB.
+app.listen(port, () => {
+  console.log(`Server listening on port ${port}`);
 });
+connectDB();
